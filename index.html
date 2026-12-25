@@ -112,6 +112,8 @@
   .expense-row.skipped{ opacity:0.5; }
   .expense-row.skipped .grow{ text-decoration:line-through; }
   .pill-skip{ background:var(--red-soft); color:var(--red); }
+  .pill-once{ background:var(--amber-soft); color:var(--amber); }
+  .pill-once-off{ background:transparent; border:1px dashed var(--line); color:var(--ink-soft); }
   .pill-skip-off{ background:transparent; border:1px dashed var(--line); color:var(--ink-soft); }
 
   .income-card{ display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 0; }
@@ -539,7 +541,10 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
     if(!state.monthlyExpenses[m]){
       const srcKey = seedSourceKey(state.monthlyExpenses, m);
       const src = srcKey ? state.monthlyExpenses[srcKey] : state.expenses;
-      state.monthlyExpenses[m] = (src||[]).map(e=>({...e}));
+      // despesas marcadas "só este mês" não são copiadas para meses novos
+      const carried = (src||[]).filter(e=>!e.once).map(e=>({...e}));
+      carried.sort((a,b)=> (a.order||9999) - (b.order||9999)).forEach((e,i)=>{ e.order = i+1; });
+      state.monthlyExpenses[m] = carried;
     }
     return state.monthlyExpenses[m];
   }
@@ -702,11 +707,17 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
     update(s=>{
       const list = getMonthExpenses(s.currentMonth);
       list.push({
-        id: uid(), name:'Nova despesa', value:0, auto:false, skip:false,
+        id: uid(), name:'Nova despesa', value:0, auto:false, skip:false, once:false,
         groupId: (typeof groupId==='string') ? groupId : null,
         defaultPayerId: s.people[0]?.id || null,
         order: (Math.max(0, ...list.map(e=>e.order||0)) + 1)
       });
+    });
+  }
+  function toggleOnce(id){
+    update(s=>{
+      const e = getMonthExpenses(s.currentMonth).find(x=>x.id===id);
+      e.once = !e.once;
     });
   }
   function duplicateExpense(id){
@@ -1021,6 +1032,13 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
         catSel.onchange = ev=> update(s=>{ getMonthExpenses(s.currentMonth).find(x=>x.id===e.id).groupId = ev.target.value || null; });
         meta.appendChild(catSel);
       }
+
+      const onceBtn = el('button','pill '+(e.once?'pill-once':'pill-once-off'), e.once ? '📅 só este mês' : 'todo mês');
+      onceBtn.title = e.once
+        ? 'Vale só neste mês — NÃO será copiada para os meses novos. Clique para voltar a repetir todo mês.'
+        : 'Repete nos meses novos. Clique para marcar como "só este mês" (não será copiada para os próximos).';
+      onceBtn.onclick = ()=> toggleOnce(e.id);
+      meta.appendChild(onceBtn);
 
       const skipBtn = el('button','pill '+(e.skip?'pill-skip':'pill-skip-off'), e.skip ? '↩ considerar' : 'ignorar mês');
       skipBtn.title = e.skip ? 'Voltar a considerar esta despesa neste mês' : 'Ignorar esta despesa só neste mês, sem apagar (não afeta outros meses)';
