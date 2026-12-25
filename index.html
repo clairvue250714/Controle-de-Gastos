@@ -130,6 +130,11 @@
   .person-card{ border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
   .person-name{ font-family:'Source Serif 4',serif; font-weight:600; font-size:14px; margin-bottom:6px; }
   .person-row{ display:flex; justify-content:space-between; font-size:12.5px; color:var(--ink-soft); padding:2px 0; font-variant-numeric:tabular-nums; }
+  .person-row.person-sub{ font-size:11px; padding-left:10px; opacity:.9; }
+  .bank-line{ display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:0 0 8px; font-size:11.5px; color:var(--ink-soft); border-bottom:1px solid var(--line); }
+  .bank-chip{ display:inline-flex; align-items:center; gap:2px; background:var(--teal-soft); border-radius:12px; padding:1px 4px 1px 8px; }
+  .bank-chip input{ width:96px; border:none; background:transparent; font-size:11.5px; padding:2px 2px; color:var(--teal); font-weight:600; }
+  .bank-chip input:focus{ outline:none; border-bottom:1px solid var(--teal); }
   .person-row.person-rest{ margin-top:4px; padding-top:6px; border-top:1px solid var(--line); font-weight:700; color:var(--ink); }
   .person-paid{ color:var(--amber); font-weight:600; }
   .person-row .positive{ color:var(--teal); }
@@ -239,7 +244,7 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
 
 (function(){
   const root = document.getElementById('root');
-  const DEFAULT_TEXTS = ['Nova despesa', 'Nova caixinha', 'Nova poupança', 'Nova pessoa', 'Nova categoria'];
+  const DEFAULT_TEXTS = ['Nova despesa', 'Nova caixinha', 'Nova poupança', 'Nova pessoa', 'Nova categoria', 'Novo banco'];
   document.addEventListener('focusin', function(ev){
     const t = ev.target;
     if(t && t.tagName==='INPUT' && t.type==='number'){
@@ -338,6 +343,11 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
     if(!state.people || state.people.length===0){
       state.people = [{id:uid(),name:'Pessoa 1'},{id:uid(),name:'Pessoa 2'}];
     }
+    state.people.forEach(pp=>{
+      if(pp.banks===undefined){
+        pp.banks = /marcelo/i.test(pp.name||'') ? [{id:uid(),name:'Raiffeisen'},{id:uid(),name:'Migros'}] : [];
+      }
+    });
     if(!state.contas) state.contas = [];
     if(state.expenses && state.expenses.some(e=> e.order===undefined)){
       state.expenses.forEach((e,idx)=>{ if(e.order===undefined) e.order = idx+1; });
@@ -575,11 +585,30 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
     if(!state.monthlyExpenseStatus[m]) state.monthlyExpenseStatus[m] = {};
     return state.monthlyExpenseStatus[m];
   }
+  // ---------- pagador + banco ----------
+  // Cada opção é "pessoa" ou "pessoa · banco" (ex.: Marcelo · Raiffeisen).
+  function payerOptions(){
+    const out = [];
+    state.people.forEach(p=>{
+      out.push({ value: p.id+'|', label: p.name });
+      (p.banks||[]).forEach(b=> out.push({ value: p.id+'|'+b.id, label: p.name+' · '+b.name }));
+    });
+    return out;
+  }
+  function payerValueOf(payerId, bankId){
+    const p = state.people.find(x=>x.id===payerId);
+    const ok = p && (p.banks||[]).some(b=>b.id===bankId);
+    return (payerId||'') + '|' + (ok ? bankId : '');
+  }
+  function splitPayerValue(v){
+    const [pid,bid] = String(v).split('|');
+    return { payerId: pid||null, bankId: bid||null };
+  }
   function getExpenseStatus(id){
     const bucket = ensureExpenseStatusBucket(state.currentMonth);
     if(!bucket[id]){
       const e = getMonthExpenses(state.currentMonth).find(x=>x.id===id);
-      bucket[id] = { paid: false, payerId: e ? e.defaultPayerId : null };
+      bucket[id] = { paid: false, payerId: e ? e.defaultPayerId : null, bankId: e ? (e.defaultBankId||null) : null };
     }
     return bucket[id];
   }
@@ -592,7 +621,7 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
     const bucket = ensureCaixinhaStatusBucket(state.currentMonth);
     if(!bucket[id]){
       const c = getMonthCaixinhas(state.currentMonth).find(x=>x.id===id);
-      bucket[id] = { deposited: false, saidas: [], payerId: c ? c.defaultPayerId : null };
+      bucket[id] = { deposited: false, saidas: [], payerId: c ? c.defaultPayerId : null, bankId: c ? (c.defaultBankId||null) : null };
     }
     return bucket[id];
   }
@@ -680,6 +709,47 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
   function addPerson(){
     update(s=> s.people.push({id:uid(), name:'Nova pessoa'}));
   }
+  function addBank(personId){
+    update(s=>{
+      const p = s.people.find(x=>x.id===personId);
+      (p.banks = p.banks||[]).push({ id: uid(), name: 'Novo banco' });
+    });
+  }
+  function removeBank(personId, bankId){
+    update(s=>{
+      const p = s.people.find(x=>x.id===personId);
+      p.banks = (p.banks||[]).filter(b=>b.id!==bankId);
+      Object.values(s.monthlyExpenses||{}).forEach(l=> l.forEach(e=>{ if(e.defaultBankId===bankId) e.defaultBankId=null; }));
+      Object.values(s.monthlyCaixinhas||{}).forEach(l=> l.forEach(cx=>{ if(cx.defaultBankId===bankId) cx.defaultBankId=null; }));
+      Object.values(s.monthlyExpenseStatus||{}).forEach(b=> Object.values(b).forEach(st=>{ if(st.bankId===bankId) st.bankId=null; }));
+      Object.values(s.monthlyCaixinhaStatus||{}).forEach(b=> Object.values(b).forEach(st=>{ if(st.bankId===bankId) st.bankId=null; }));
+    });
+  }
+  // Quanto de cada banco da pessoa entra no mês (mode 'paid' = já pago; 'assigned' = tudo atribuído).
+  function personBankBreakdown(personId, mode){
+    const p = state.people.find(x=>x.id===personId);
+    const banks = (p && p.banks) || [];
+    if(banks.length===0) return [];
+    const sums = {}; let none = 0;
+    const add = (st,v)=>{ if(banks.some(b=>b.id===st.bankId)) sums[st.bankId]=(sums[st.bankId]||0)+v; else none+=v; };
+    getMonthExpenses(state.currentMonth).forEach(e=>{
+      if(e.skip) return;
+      const st = getExpenseStatus(e.id);
+      if(st.payerId!==personId) return;
+      if(mode==='paid' && !isExpensePaid(e, st, state.currentMonth)) return;
+      add(st, Number(e.value)||0);
+    });
+    getMonthCaixinhas(state.currentMonth).forEach(cx=>{
+      if(cx.skip) return;
+      const st = getCaixinhaStatus(cx.id);
+      if(st.payerId!==personId) return;
+      if(mode==='paid' && !st.deposited) return;
+      add(st, Number(cx.monthlyValue)||0);
+    });
+    const rows = banks.map(b=>({ name:b.name, total:sums[b.id]||0 }));
+    if(none>0) rows.push({ name:'sem banco', total:none });
+    return rows;
+  }
   function removePerson(id){
     update(s=>{
       s.people = s.people.filter(p=>p.id!==id);
@@ -742,7 +812,7 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
       const copy = { ...orig, id: uid(), skip: false, order: (orig.order||0) + 0.5 };
       list.push(copy);
       // o novo item começa como não pago, com o mesmo pagador do original
-      ensureExpenseStatusBucket(s.currentMonth)[copy.id] = { paid:false, payerId: origStatus.payerId };
+      ensureExpenseStatusBucket(s.currentMonth)[copy.id] = { paid:false, payerId: origStatus.payerId, bankId: origStatus.bankId||null };
       reorderExpense(copy.id, Math.floor(copy.order) + 1);
     });
   }
@@ -959,6 +1029,12 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
           <div class="person-row"><span>Já pago</span><span class="person-paid">${fmt(paid)}</span></div>
           <div class="person-row person-rest"><span>Restante</span><span class="${rest>=0?'positive':'negative'}">${fmt(rest)}</span></div>
         `;
+        const bk = personBankBreakdown(p.id,'paid');
+        if(bk.length){
+          const sub = el('div'); sub.style.marginTop='6px';
+          sub.innerHTML = '<div class="person-row" style="font-size:11px">Já pago por banco</div>' + bk.map(r=>`<div class="person-row person-sub"><span>${r.name}</span><span>${fmt(r.total)}</span></div>`).join('');
+          card.appendChild(sub);
+        }
         perGrid.appendChild(card);
       });
       perPanel.appendChild(perGrid);
@@ -992,6 +1068,22 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
       valWrap.appendChild(valInput); valWrap.appendChild(rm);
       row.appendChild(nameInput); row.appendChild(valWrap);
       incomesPanel.appendChild(row);
+      const bankLine = el('div','bank-line');
+      bankLine.appendChild(document.createTextNode('Bancos:'));
+      (p.banks||[]).forEach(b=>{
+        const chip = el('span','bank-chip');
+        const bi = el('input'); bi.value = b.name;
+        bi.oninput = ev=> updateSilent(s=>{ s.people.find(x=>x.id===p.id).banks.find(x=>x.id===b.id).name = ev.target.value; });
+        bi.onblur = ()=> render();
+        const bx = el('button','btn-danger-text','✕'); bx.title = 'Remover banco';
+        bx.onclick = ()=>{ if(confirm('Remover o banco "'+b.name+'"? As despesas ligadas a ele ficam só com o nome da pessoa.')) removeBank(p.id, b.id); };
+        chip.appendChild(bi); chip.appendChild(bx);
+        bankLine.appendChild(chip);
+      });
+      const addB = el('button','caix-meta-btn','+ banco');
+      addB.onclick = ()=> addBank(p.id);
+      bankLine.appendChild(addB);
+      incomesPanel.appendChild(bankLine);
     });
     const addP = el('button','btn-ghost','+ adicionar pessoa');
     addP.onclick = addPerson;
@@ -1055,20 +1147,21 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
 
       const paySelect = el('select');
       paySelect.style.width='auto';
-      state.people.forEach(p=>{
-        const opt = el('option'); opt.value=p.id; opt.textContent = p.name;
-        if(st.payerId===p.id) opt.selected = true;
+      const curVal = payerValueOf(st.payerId, st.bankId);
+      payerOptions().forEach(o=>{
+        const opt = el('option'); opt.value=o.value; opt.textContent = o.label;
+        if(o.value===curVal) opt.selected = true;
         paySelect.appendChild(opt);
       });
-      paySelect.onchange = ev=> update(()=>{ getExpenseStatus(e.id).payerId = ev.target.value; });
+      paySelect.onchange = ev=> update(()=>{ Object.assign(getExpenseStatus(e.id), splitPayerValue(ev.target.value)); });
       meta.appendChild(paySelect);
 
       const defWrap = el('label');
       defWrap.style.fontSize='13px'; defWrap.style.color='var(--ink-soft)'; defWrap.style.display='flex'; defWrap.style.alignItems='center'; defWrap.style.gap='2px'; defWrap.style.cursor='pointer';
       defWrap.title='Definir pagador atual como padrão para meses futuros';
       const defCheck = el('input'); defCheck.type='checkbox'; defCheck.style.width='auto';
-      defCheck.checked = e.defaultPayerId === st.payerId;
-      defCheck.onchange = ()=> update(s=>{ const ex=getMonthExpenses(s.currentMonth).find(x=>x.id===e.id); ex.defaultPayerId = getExpenseStatus(e.id).payerId; });
+      defCheck.checked = e.defaultPayerId === st.payerId && (e.defaultBankId||null) === (st.bankId||null);
+      defCheck.onchange = ()=> update(s=>{ const ex=getMonthExpenses(s.currentMonth).find(x=>x.id===e.id); const cs=getExpenseStatus(e.id); ex.defaultPayerId = cs.payerId; ex.defaultBankId = cs.bankId||null; });
       defWrap.appendChild(defCheck);
       defWrap.appendChild(document.createTextNode('📌'));
       meta.appendChild(defWrap);
@@ -1235,13 +1328,14 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
       tdIn.appendChild(inWrap);
 
       const payerSelect = el('select','caix-payer-select');
-      state.people.forEach(p=>{
-        const opt = el('option'); opt.value=p.id; opt.textContent=p.name;
-        if(st.payerId===p.id) opt.selected = true;
+      const curValC = payerValueOf(st.payerId, st.bankId);
+      payerOptions().forEach(o=>{
+        const opt = el('option'); opt.value=o.value; opt.textContent=o.label;
+        if(o.value===curValC) opt.selected = true;
         payerSelect.appendChild(opt);
       });
-      payerSelect.title = 'Quem depositou / vai depositar';
-      payerSelect.onchange = ev=> update(()=>{ getCaixinhaStatus(c.id).payerId = ev.target.value; });
+      payerSelect.title = 'Quem depositou / vai depositar (e de qual banco)';
+      payerSelect.onchange = ev=> update(()=>{ Object.assign(getCaixinhaStatus(c.id), splitPayerValue(ev.target.value)); });
       tdIn.appendChild(payerSelect);
       tr.appendChild(tdIn);
 
@@ -1452,6 +1546,12 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
           <div class="person-row"><span>Total atribuído</span><span class="person-paid">${fmt(assigned)}</span></div>
           <div class="person-row person-rest"><span>Saldo previsto</span><span class="${projected>=0?'positive':'negative'}">${fmt(projected)}</span></div>
         `;
+        const bk = personBankBreakdown(p.id,'assigned');
+        if(bk.length){
+          const sub = el('div'); sub.style.marginTop='6px';
+          sub.innerHTML = '<div class="person-row" style="font-size:11px">Sai de cada banco</div>' + bk.map(r=>`<div class="person-row person-sub"><span>${r.name}</span><span>${fmt(r.total)}</span></div>`).join('');
+          card.appendChild(sub);
+        }
         prevGrid.appendChild(card);
       });
       prevPanel.appendChild(prevGrid);
