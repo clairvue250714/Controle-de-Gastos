@@ -824,6 +824,46 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
     });
   }
 
+  // Último mês (YYYY-MM) que já tem lista de caixinhas além do atual; null se não houver.
+  function lastOpenedMonthAfter(m){
+    const keys = Object.keys(state.monthlyCaixinhas||{}).filter(k=> k > m).sort();
+    return keys.length ? keys[keys.length-1] : null;
+  }
+  // Leva a lista de caixinhas do mês atual para todos os meses seguintes já abertos
+  // (cria os que faltarem no meio) e recalcula o saldo anterior em cadeia.
+  function propagateCaixinhas(){
+    const srcMonth = state.currentMonth;
+    const lastKey = lastOpenedMonthAfter(srcMonth);
+    if(!lastKey){ alert('Não há meses seguintes já abertos — os próximos meses já nascem com esta lista.'); return; }
+    const months = [];
+    for(let m = nextMonthKey(srcMonth); m <= lastKey; m = nextMonthKey(m)) months.push(m);
+    if(!confirm(`Levar as caixinhas de ${monthLabel(srcMonth)} para ${months.length} mês(es) seguinte(s) (até ${monthLabel(lastKey)})?\n\n• Nomes, valores, metas, vencimentos, contas e pagadores passam a ser iguais aos deste mês\n• Caixinhas que você apagou aqui também saem de lá\n• O saldo anterior de cada mês é recalculado em cadeia (supondo os depósitos feitos)\n• Depósitos e saídas já registrados nesses meses são mantidos\n• "Ignorar mês" de cada mês é mantido`)) return;
+    update(s=>{
+      const srcList = getMonthCaixinhas(srcMonth);
+      const endOf = (list, m)=>{
+        const bucket = (s.monthlyCaixinhaStatus||{})[m] || {};
+        const out = {};
+        list.forEach(cx=>{
+          const saidas = ((bucket[cx.id]||{}).saidas||[]).reduce((t,x)=> t + (Number(x.value)||0), 0);
+          out[cx.id] = (Number(cx.saldoAnterior)||0) + (cx.skip ? 0 : (Number(cx.monthlyValue)||0)) - saidas;
+        });
+        return out;
+      };
+      let prevEnd = endOf(srcList, srcMonth);
+      months.forEach(m=>{
+        const existing = getMonthCaixinhas(m);
+        const byId = new Map(existing.map(x=>[x.id,x]));
+        const next = srcList.map(sc=>{
+          const ex = byId.get(sc.id);
+          const copy = { ...sc, skip: ex ? !!ex.skip : false };
+          if(prevEnd[sc.id] !== undefined) copy.saldoAnterior = Math.round(prevEnd[sc.id]*100)/100;
+          return copy;
+        });
+        s.monthlyCaixinhas[m] = next;
+        prevEnd = endOf(next, m);
+      });
+    });
+  }
   function closeMonth(){
     if(!confirm(`Fechar ${monthLabel(state.currentMonth)}? As caixinhas vão herdar o saldo final como saldo anterior a partir do mês seguinte.`)) return;
     update(s=>{
@@ -1385,6 +1425,13 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
     addC.onclick = addCaixinha;
     addRow.appendChild(addConta_); addRow.appendChild(addC);
     caixPanel.appendChild(addRow);
+    if(lastOpenedMonthAfter(state.currentMonth)){
+      const prop = el('button','btn-ghost','↠ levar estas caixinhas para os meses seguintes');
+      prop.style.marginTop='8px';
+      prop.title = 'Copia a lista de caixinhas deste mês (com metas e vencimentos) para os meses seguintes já abertos e recalcula o saldo anterior de cada um';
+      prop.onclick = propagateCaixinhas;
+      caixPanel.appendChild(prop);
+    }
     wrap.appendChild(caixPanel);
 
     // Previsão — como fica se tudo for pago
