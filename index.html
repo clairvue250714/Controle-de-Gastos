@@ -348,6 +348,8 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
         pp.banks = /marcelo/i.test(pp.name||'') ? [{id:uid(),name:'Raiffeisen'},{id:uid(),name:'Migros'}] : [];
       }
     });
+    if(!state.payday) state.payday = 27;
+    if(!state.paydayExceptions) state.paydayExceptions = [{ id: uid(), month: 12, day: 23 }]; // dezembro: salário antes do Natal
     if(!state.contas) state.contas = [];
     if(state.expenses && state.expenses.some(e=> e.order===undefined)){
       state.expenses.forEach((e,idx)=>{ if(e.order===undefined) e.order = idx+1; });
@@ -895,42 +897,59 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
   }
 
   // Último mês (YYYY-MM) que já tem lista de caixinhas além do atual; null se não houver.
+  // Quantos depósitos ainda cabem até o vencimento: um por mês, no dia do salário (state.payday).
+  // O mês visto conta se a caixinha ainda não foi depositada nele (e não está ignorada).
+  // Dia do salário de um mês do ano (1-12): exceção (ex.: dezembro = 23) ou o dia padrão.
+  function paydayFor(monthNum){
+    const ex = (state.paydayExceptions||[]).find(x=> Number(x.month)===monthNum);
+    return Math.min(31, Math.max(1, Number(ex && ex.day) || Number(state.payday) || 27));
+  }
+  function depositsUntilDue(c, st, dueYMD){
+    const [dy,dm,dd] = dueYMD.split('-').map(Number);
+    const due = new Date(dy, dm-1, dd);
+    const curIdx = Number(state.currentMonth.slice(0,4))*12 + Number(state.currentMonth.slice(5,7)) - 1;
+    const dueIdx = dy*12 + dm - 1;
+    let n = 0;
+    for(let k=curIdx; k<=dueIdx; k++){
+      const y = Math.floor(k/12), mo = k%12;
+      const day = Math.min(paydayFor(mo+1), new Date(y, mo+1, 0).getDate());
+      if(new Date(y, mo, day) > due) continue;
+      if(k===curIdx && (st.deposited || c.skip)) continue;
+      n++;
+    }
+    return n;
+  }
   function lastOpenedMonthAfter(m){
     const keys = Object.keys(state.monthlyCaixinhas||{}).filter(k=> k > m).sort();
     return keys.length ? keys[keys.length-1] : null;
   }
-  // Leva a lista de caixinhas do mês atual para todos os meses seguintes já abertos
-  // (cria os que faltarem no meio) e recalcula o saldo anterior em cadeia.
-  function propagateCaixinhas(){
+  // Leva UMA caixinha do mês atual para os meses seguintes já abertos: atualiza (ou cria, se faltar)
+  // só essa caixinha e recalcula o saldo anterior dela em cadeia. Não mexe nas outras caixinhas
+  // nem apaga nada.
+  function propagateCaixinha(id){
     const srcMonth = state.currentMonth;
     const lastKey = lastOpenedMonthAfter(srcMonth);
-    if(!lastKey){ alert('Não há meses seguintes já abertos — os próximos meses já nascem com esta lista.'); return; }
+    if(!lastKey){ alert('Não há meses seguintes já abertos — os próximos meses já nascem com esta caixinha.'); return; }
+    const sc0 = getMonthCaixinhas(srcMonth).find(x=>x.id===id);
+    if(!sc0) return;
     const months = [];
     for(let m = nextMonthKey(srcMonth); m <= lastKey; m = nextMonthKey(m)) months.push(m);
-    if(!confirm(`Levar as caixinhas de ${monthLabel(srcMonth)} para ${months.length} mês(es) seguinte(s) (até ${monthLabel(lastKey)})?\n\n• Nomes, valores, metas, vencimentos, contas e pagadores passam a ser iguais aos deste mês\n• Caixinhas que você apagou aqui também saem de lá\n• O saldo anterior de cada mês é recalculado em cadeia (supondo os depósitos feitos)\n• Depósitos e saídas já registrados nesses meses são mantidos\n• "Ignorar mês" de cada mês é mantido`)) return;
+    if(!confirm(`Levar só a caixinha "${sc0.name}" de ${monthLabel(srcMonth)} para ${months.length} mês(es) seguinte(s) (até ${monthLabel(lastKey)})?\n\n• Nome, valor mensal, meta, vencimento, conta e pagador dela passam a ser iguais aos deste mês (se ela já existir lá, é atualizada; se não existir, é criada)\n• O saldo anterior dela é recalculado em cadeia (supondo os depósitos feitos)\n• As outras caixinhas NÃO são alteradas e nada é apagado\n• Depósitos, saídas e "ignorar mês" já registrados nesses meses são mantidos`)) return;
     update(s=>{
-      const srcList = getMonthCaixinhas(srcMonth);
-      const endOf = (list, m)=>{
+      const sc = getMonthCaixinhas(srcMonth).find(x=>x.id===id);
+      const endOf = (cx, m)=>{
         const bucket = (s.monthlyCaixinhaStatus||{})[m] || {};
-        const out = {};
-        list.forEach(cx=>{
-          const saidas = ((bucket[cx.id]||{}).saidas||[]).reduce((t,x)=> t + (Number(x.value)||0), 0);
-          out[cx.id] = (Number(cx.saldoAnterior)||0) + (cx.skip ? 0 : (Number(cx.monthlyValue)||0)) - saidas;
-        });
-        return out;
+        const saidas = ((bucket[cx.id]||{}).saidas||[]).reduce((t,x)=> t + (Number(x.value)||0), 0);
+        return (Number(cx.saldoAnterior)||0) + (cx.skip ? 0 : (Number(cx.monthlyValue)||0)) - saidas;
       };
-      let prevEnd = endOf(srcList, srcMonth);
+      let prevEnd = endOf(sc, srcMonth);
       months.forEach(m=>{
-        const existing = getMonthCaixinhas(m);
-        const byId = new Map(existing.map(x=>[x.id,x]));
-        const next = srcList.map(sc=>{
-          const ex = byId.get(sc.id);
-          const copy = { ...sc, skip: ex ? !!ex.skip : false };
-          if(prevEnd[sc.id] !== undefined) copy.saldoAnterior = Math.round(prevEnd[sc.id]*100)/100;
-          return copy;
-        });
-        s.monthlyCaixinhas[m] = next;
-        prevEnd = endOf(next, m);
+        const list = getMonthCaixinhas(m);
+        const idx = list.findIndex(x=>x.id===id);
+        const ex = idx>=0 ? list[idx] : null;
+        const copy = { ...sc, skip: ex ? !!ex.skip : false, saldoAnterior: Math.round(prevEnd*100)/100 };
+        if(idx>=0) list[idx] = copy; else list.push(copy);
+        prevEnd = endOf(copy, m);
       });
     });
   }
@@ -1085,6 +1104,35 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
       bankLine.appendChild(addB);
       incomesPanel.appendChild(bankLine);
     });
+    const pdRow = el('div','bank-line');
+    pdRow.style.borderBottom='none'; pdRow.style.paddingTop='8px';
+    pdRow.appendChild(document.createTextNode('Dia do salário:'));
+    const pdIn = el('input'); pdIn.type='number'; pdIn.min='1'; pdIn.max='31'; pdIn.style.width='56px';
+    pdIn.value = state.payday || 27;
+    pdIn.title = 'Dia padrão em que o salário cai (usado na sugestão das metas das caixinhas)';
+    pdIn.oninput = ev=> updateSilent(s=>{ s.payday = Number(ev.target.value)||27; });
+    pdIn.onblur = ()=> render();
+    pdRow.appendChild(pdIn);
+    pdRow.appendChild(document.createTextNode('· exceções:'));
+    const MESES = ['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
+    (state.paydayExceptions||[]).forEach(ex=>{
+      const chip = el('span','bank-chip');
+      const ms = el('select'); ms.style.cssText='width:auto;border:none;background:transparent;font-size:11.5px;padding:0;color:var(--teal);font-weight:600';
+      MESES.forEach((n,i)=>{ const o=el('option'); o.value=String(i+1); o.textContent=n; if(Number(ex.month)===i+1) o.selected=true; ms.appendChild(o); });
+      ms.onchange = ev=> update(s=>{ s.paydayExceptions.find(x=>x.id===ex.id).month = Number(ev.target.value); });
+      const di = el('input'); di.type='number'; di.min='1'; di.max='31'; di.style.width='44px'; di.value = ex.day;
+      di.oninput = ev=> updateSilent(s=>{ s.paydayExceptions.find(x=>x.id===ex.id).day = Number(ev.target.value)||0; });
+      di.onblur = ()=> render();
+      const dx = el('button','btn-danger-text','✕'); dx.title='Remover exceção';
+      dx.onclick = ()=> update(s=>{ s.paydayExceptions = s.paydayExceptions.filter(x=>x.id!==ex.id); });
+      chip.appendChild(ms); chip.appendChild(di); chip.appendChild(dx);
+      pdRow.appendChild(chip);
+    });
+    const addEx = el('button','caix-meta-btn','+ exceção');
+    addEx.title = 'Mês do ano em que o salário cai em outro dia (vale todo ano)';
+    addEx.onclick = ()=> update(s=>{ s.paydayExceptions.push({ id: uid(), month: 1, day: 27 }); });
+    pdRow.appendChild(addEx);
+    incomesPanel.appendChild(pdRow);
     const addP = el('button','btn-ghost','+ adicionar pessoa');
     addP.onclick = addPerson;
     incomesPanel.appendChild(addP);
@@ -1292,6 +1340,12 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
         render();
       };
       tdName.appendChild(metaBtn);
+      if(lastOpenedMonthAfter(state.currentMonth)){
+        const propBtn = el('button','caix-meta-btn','↠ seguintes');
+        propBtn.title = 'Levar só esta caixinha (valor, meta, vencimento…) para os meses seguintes já abertos, com o saldo anterior recalculado';
+        propBtn.onclick = ()=> propagateCaixinha(c.id);
+        tdName.appendChild(propBtn);
+      }
 
       const contaSelect = el('select','caix-conta-select');
       const noneOpt = el('option'); noneOpt.value=''; noneOpt.textContent='Sem conta';
@@ -1393,9 +1447,11 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
             else { when.className = (days<=30 && saldo<metaVal) ? 'soon' : ''; when.textContent = label + (days===0?' · hoje':` · em ${days} dias`); }
             info.appendChild(when);
             if(days>0 && saldo<metaVal){
-              const monthsLeft = Math.max(1, (yy*12+(mm-1)) - (Number(state.currentMonth.slice(0,4))*12 + Number(state.currentMonth.slice(5,7))-1));
-              const sug = el('span','', `sugestão ≈ ${fmt(falta/monthsLeft)}/mês`);
-              sug.title = 'Quanto falta dividido pelos meses até o vencimento (estimativa)';
+              const nDep = depositsUntilDue(c, st, c.venc);
+              const sug = el('span','', nDep>0
+                ? `sugestão ≈ ${fmt(falta/nDep)}/mês · ${nDep} depósito${nDep>1?'s':''} até o vencimento`
+                : `nenhum dia de salário antes do vencimento — faltam ${fmt(falta)}`);
+              sug.title = `Quanto falta dividido pelos depósitos que ainda cabem (um por mês, no dia do salário — padrão ${Number(state.payday)||27}, com as exceções que você cadastrou — contando este mês se ainda não foi depositado)`;
               info.appendChild(sug);
             }
           }
@@ -1519,13 +1575,6 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
     addC.onclick = addCaixinha;
     addRow.appendChild(addConta_); addRow.appendChild(addC);
     caixPanel.appendChild(addRow);
-    if(lastOpenedMonthAfter(state.currentMonth)){
-      const prop = el('button','btn-ghost','↠ levar estas caixinhas para os meses seguintes');
-      prop.style.marginTop='8px';
-      prop.title = 'Copia a lista de caixinhas deste mês (com metas e vencimentos) para os meses seguintes já abertos e recalcula o saldo anterior de cada um';
-      prop.onclick = propagateCaixinhas;
-      caixPanel.appendChild(prop);
-    }
     wrap.appendChild(caixPanel);
 
     // Previsão — como fica se tudo for pago
